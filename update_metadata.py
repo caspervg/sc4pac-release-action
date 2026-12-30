@@ -2,13 +2,15 @@
 """Points the sc4pac metadata of one asset at a new release.
 
 Updates the asset's version, lastModified and url, the version of every package that installs
-files from it, and the sha256 of every file those packages install through `withChecksum`.
+files from it, and the sha256 of every file those packages install through `withChecksum`. With
+--attestation it also writes the asset's `checksum` and `attestation`, adding them when missing.
 Values are replaced in the source text, so the diff touches nothing but the values that changed
 and hand-written formatting survives.
 
     python update_metadata.py --channel-dir <checkout> --asset-id <id> --version <v> --url <url>
                               --last-modified <iso> --archive <file> [--src src/yaml] [--stex]
                               [--report report.json] [--summary summary.md] [--release-url <url>]
+                              [--attestation attestation.json]
 """
 import argparse
 import hashlib
@@ -23,6 +25,8 @@ from datetime import datetime, timezone
 import yaml
 
 # A Simtropolis file page, as the channels' url-check finds it in nonPersistentUrl or url.
+ATTESTATION_KEYS = ("sourceDigest", "signerWorkflow", "signerDigest", "attestationHttpUrl")
+
 STEX_FILE_PAGE = re.compile(r"https?://community\.simtropolis\.com/files/file/\d+-[^/?#]+", re.IGNORECASE)
 
 
@@ -131,6 +135,8 @@ class Updater:
             final_version = next_release_suffix(old_version) if files_changed else old_version
         report["version"][1] = final_version
 
+        self.update_integrity(asset_file, asset)
+
         # When the metadata already describes this release, lastModified stays too. It may hold the
         # time of the Simtropolis upload, which the main channel's update check compares against.
         # A time read from Simtropolis itself is that upload, so it still corrects a release that
@@ -145,10 +151,6 @@ class Updater:
         set_scalar(asset_file, get(asset, "version"), final_version)
         set_scalar(asset_file, get(asset, "lastModified"), last_modified)
         set_scalar(asset_file, get(asset, "url"), self.args.url)
-        checksum = get(get(asset, "checksum"), "sha256")
-        if checksum is not None:
-            set_scalar(asset_file, checksum, self.archive_sha256 if checksum.value == checksum.value.lower() else self.archive_sha256.upper())
-
         for f, pkg, package_id in packages:
             node = get(pkg, "version")
             old = node.value
@@ -170,6 +172,35 @@ class Updater:
                     report["renamed"].append({"package": package_id, "field": "info.warning", "from": base_version(old), "to": base_version(final_version)})
 
         return self.finish([f for f in files if f.edits])
+
+    # The asset's checksum of the archive, and the GitHub build attestation that the channel checks
+    # against it. An attestation of an earlier build fails that check, so it is never left behind.
+    def update_integrity(self, asset_file, asset):
+        attestation = None
+        if self.args.attestation:
+            with open(self.args.attestation, encoding="utf-8") as fp:
+                attestation = json.load(fp)
+        elif get(asset, "attestation") is not None:
+            self.report["errors"].append(f'asset "{self.asset_id}" has an attestation, but none was found for the new archive')
+
+        missing = []
+        checksum = get(get(asset, "checksum"), "sha256")
+        if checksum is not None:
+            set_scalar(asset_file, checksum, self.archive_sha256 if checksum.value == checksum.value.lower() else self.archive_sha256.upper())
+        elif attestation:
+            missing += ["checksum:", f"  sha256: {self.archive_sha256}"]
+        if not attestation:
+            return
+
+        existing = get(asset, "attestation")
+        if existing is None:
+            missing += ["attestation:", *(f"  {key}: {attestation[key]}" for key in ATTESTATION_KEYS)]
+        else:
+            for key in ATTESTATION_KEYS:
+                set_scalar(asset_file, get(existing, key), attestation[key])
+        if missing:
+            insert_after(asset_file, asset, "url", missing)
+        self.report["attestation"] = attestation["attestationHttpUrl"]
 
     # lastModified as Simtropolis states it. The channels' url-check compares lastModified with the
     # STEX upload, which comes after the GitHub release, so the time is only taken once that upload
@@ -314,6 +345,16 @@ def render_scalar(node, value):
     return json.dumps(value, ensure_ascii=False)
 
 
+# Adds lines below the line of a key, at the key's indentation.
+def insert_after(f, mapping, key, lines):
+    key_node, value = next((k, v) for k, v in mapping.value if k.value == key)
+    end = f.text.find("\n", value.end_mark.index)
+    end = len(f.text) if end < 0 else end - (f.text[end - 1] == "\r")
+    newline = "\r\n" if "\r\n" in f.text else "\n"
+    indent = " " * key_node.start_mark.column
+    f.edits.append((end, end, "".join(newline + indent + line for line in lines)))
+
+
 def apply_edits(text, edits):
     edits = sorted(edits, reverse=True)
     for (start, _, _), (_, end, _) in zip(edits, edits[1:]):
@@ -416,6 +457,8 @@ def summarize(r, release_url):
     for key in ("version", "lastModified", "url"):
         lines.append(f"| {key} | {r[key][0]} | {r[key][1]} |")
     lines.append("")
+    if r.get("attestation"):
+        lines += [f'The asset carries the [build attestation]({r["attestation"]}) of the release archive.', ""]
     if r.get("stex"):
         s = r["stex"]
         lines += [f'lastModified is the time of the upload of {s["version"]} to [Simtropolis]({s["page"]}).', ""]
@@ -452,6 +495,7 @@ def main():
     parser.add_argument("--stex", action="store_true",
                         help="take lastModified from the asset's Simtropolis page instead; --last-modified must then be the release time, which the upload may not be older than")
     parser.add_argument("--stex-page", help="read this saved copy of the Simtropolis page instead of downloading it")
+    parser.add_argument("--attestation", help="JSON file with the build attestation of the archive")
     parser.add_argument("--report", help="write a JSON report here")
     parser.add_argument("--summary", help="write a Markdown summary here")
     parser.add_argument("--release-url", help="release page to link from the summary")
