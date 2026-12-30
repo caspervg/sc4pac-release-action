@@ -110,6 +110,38 @@ runs:
         exit 1
       fi
 
+  # The values of the channel's `attestation` block, taken from the certificate of the archive's
+  # build provenance after it verifies. A release built without an attestation has none.
+  - name: Find the build attestation
+    if: steps.release.outputs.skip != 'true'
+    shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ inputs.repository }}
+      NAME: ${{ steps.release.outputs.name }}
+    run: |
+      archive="$RUNNER_TEMP/sc4pac-asset/$NAME"
+      digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+      rm -f "$RUNNER_TEMP/sc4pac-attestation.json"
+      if ! response="$(gh api "repos/$REPOSITORY/attestations/sha256:$digest" 2>&1)"; then
+        grep -q "HTTP 404" <<<"$response" || { echo "$response"; exit 1; }
+        response='{"attestations":[]}'
+      fi
+      found="$(jq -c '[.attestations[] | select((.bundle.dsseEnvelope.payload | @base64d | fromjson | .predicateType) == "https://slsa.dev/provenance/v1")] | last // empty' <<<"$response")"
+      if [[ -z "$found" ]]; then
+        echo "::notice title=sc4pac::$NAME has no build attestation"
+        exit 0
+      fi
+      jq -c .bundle <<<"$found" > "$RUNNER_TEMP/sc4pac-bundle.json"
+      id="$(jq -r '.bundle_url | split("?")[0] | split("/") | last | rtrimstr(".json.sn")' <<<"$found")"
+      gh attestation verify "$archive" --repo "$REPOSITORY" --bundle "$RUNNER_TEMP/sc4pac-bundle.json" \
+        --deny-self-hosted-runners --signer-repo "$(jq -r '.bundle.dsseEnvelope.payload | @base64d | fromjson | .predicate.runDetails.builder.id | split("/") | .[3:5] | join("/")' <<<"$found")" --format json |
+        jq --arg url "https://github.com/$REPOSITORY/attestations/$id" '.[0].verificationResult.signature.certificate | {
+          sourceDigest: .sourceRepositoryDigest,
+          signerWorkflow: (.buildSignerURI | split("@")[0] | ltrimstr("https://github.com/")),
+          signerDigest: .buildSignerDigest,
+          attestationHttpUrl: $url}' > "$RUNNER_TEMP/sc4pac-attestation.json"
+
   - name: Check out the channel
     if: steps.release.outputs.skip != 'true'
     shell: bash
@@ -137,9 +169,13 @@ runs:
         stex) stex=(--stex) ;;
         *) echo "::error::last-modified must be release or stex, not '$LAST_MODIFIED'"; exit 1 ;;
       esac
+      attestation=()
+      if [[ -s "$RUNNER_TEMP/sc4pac-attestation.json" ]]; then
+        attestation=(--attestation "$RUNNER_TEMP/sc4pac-attestation.json")
+      fi
       status=0
       python "$GITHUB_ACTION_PATH/update_metadata.py" --channel-dir "$RUNNER_TEMP/sc4pac-channel" --src "$SRC" \
-        --asset-id "$ASSET_ID" --version "$VERSION" --url "$URL" --last-modified "$UPDATED" "${stex[@]}" \
+        --asset-id "$ASSET_ID" --version "$VERSION" --url "$URL" --last-modified "$UPDATED" "${stex[@]}" "${attestation[@]}" \
         --archive "$RUNNER_TEMP/sc4pac-asset/$NAME" --release-url "$RELEASE_URL" \
         --report "$RUNNER_TEMP/sc4pac-report.json" --summary "$RUNNER_TEMP/sc4pac-summary.md" || status=$?
       if [[ "$status" != 0 ]]; then

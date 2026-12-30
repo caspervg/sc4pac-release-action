@@ -48,6 +48,21 @@ jobs:
         test "$(jq .changed "$RUNNER_TEMP/report.json")" = false
         git -C "$RUNNER_TEMP/channel" diff --exit-code -I 'SCD3D11-logo' 6344fe25a72ceff223600940203dcc98e2c1e545 -- "$FILE"
 
+    - name: An attestation is added to the asset, then updated
+      working-directory: ${{ runner.temp }}/channel
+      run: |
+        update() {
+          echo "{\"sourceDigest\": \"$1\", \"signerWorkflow\": \"o/r/.github/workflows/build.yaml\", \"signerDigest\": \"$1\", \"attestationHttpUrl\": \"https://github.com/caspervg/scd3d11/attestations/1\"}" > "$RUNNER_TEMP/attestation.json"
+          python "$GITHUB_WORKSPACE/update_metadata.py" --channel-dir . --asset-id caspervg-scd3d11 --version v0.4.4 \
+            --url "$URL" --last-modified 2026-10-30T18:20:47Z --archive "$RUNNER_TEMP/asset/SCD3D11-v0.4.4.zip" \
+            --attestation "$RUNNER_TEMP/attestation.json"
+        }
+        update "$(printf 'a%.0s' {1..40})"
+        sc4pac-lint src/yaml/caspervg
+        update "$(printf 'b%.0s' {1..40})"
+        test "$(grep -c "bbbbbbbbbb" "$FILE")" = 2
+        test "$(grep -c "^attestation:" "$FILE")" = 1
+
   # lastModified from the STEX: SCD3D11 0.5.0 was released at 20:02:43 and uploaded to Simtropolis
   # at 20:13:52, and the channel's url-check wanted the second (sebamarynissen/simtropolis-channel#558).
   # tests/stex-37687.html is the JSON-LD of that Simtropolis page after the upload.

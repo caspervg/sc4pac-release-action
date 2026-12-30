@@ -11,6 +11,7 @@ For the asset whose `assetId` you give it, it:
 - sets the asset's `version`, `lastModified` and `url` to the new release,
 - sets the `version` of every package that installs files from that asset,
 - recomputes the `sha256` of every file those packages install through `withChecksum` (DLLs, INIs), taken from the archive that sc4pac users will download,
+- writes the asset's `checksum` and `attestation` from the build attestation of the release archive, when the release has one,
 - follows a version number in an `include` pattern (`/Setup-0.8.2.exe`) or in `info.warning`.
 
 Values are replaced in place, so quoting, comments and formatting stay as the maintainers wrote them, and the diff shows only the values that changed. The result is checked with the channel's own linter ([memo33/sc4pac-actions](https://github.com/memo33/sc4pac-actions)) before anything is pushed.
