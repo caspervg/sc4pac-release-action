@@ -86,6 +86,7 @@ class Updater:
         # version does not change, only a changed file justifies a new release suffix.
         packages = []
         covered = set()
+        excluded = set()
         files_changed = False
         for f in files:
             for pkg in entries(f):
@@ -101,7 +102,9 @@ class Updater:
                         for key in ("include", "exclude"):
                             for node in items(get(holder, key)):
                                 pattern = self.rename_pattern(f, package_id, node, key)
-                                if key == "include" and not self.match(pattern):
+                                if key == "exclude":
+                                    excluded.update(self.match(pattern))
+                                elif not self.match(pattern):
                                     report["warnings"].append(f"{package_id}: include `{pattern}` matches no file in the new archive")
                         for entry in items(get(holder, "withChecksum")):
                             pattern = self.rename_pattern(f, package_id, get(entry, "include"), "withChecksum")
@@ -125,7 +128,7 @@ class Updater:
         # Files that sc4pac only installs with a checksum. A new DLL or INI in the release that no
         # package lists would be silently left out of the install.
         for path in self.archive:
-            if re.search(r"\.(dll|asi|exe|ini)$", path, re.IGNORECASE) and path not in covered:
+            if re.search(r"\.(dll|asi|exe|ini)$", path, re.IGNORECASE) and path not in covered | excluded:
                 report["warnings"].append(f"`{path}` is in the archive, but no package installs it (it needs a `withChecksum` entry)")
 
         final_version = self.new_version
