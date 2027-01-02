@@ -23,7 +23,7 @@ It also:
 - never moves a channel back to an older version,
 - does nothing when the channel already describes the release, and then leaves `lastModified` alone too (with `last-modified: stex` it still corrects a `lastModified` that differs from the STEX),
 - adds a `-1` release suffix when the same version is released again with different files,
-- warns about a DLL, ASI, EXE or INI in the archive that no package installs.
+- warns about a DLL, ASI, EXE or INI in the archive that no package installs or excludes.
 
 ## Pull requests and tokens
 
